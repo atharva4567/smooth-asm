@@ -977,6 +977,76 @@ proc glass_style
 endproc
 
 ; Glass rcx heads for the rectangle rdx in pixels, corners xmm2, on spring r9; 0 jumps there.
+; The children of visual rcx, without rdx for now → rax
+proc without
+ local %$o
+ begin
+ mov rbx, rdx
+ q_ rax, rcx, IID_IContainerVisual
+ com rax, IContainerVisual.children, &%$o
+ sure
+ call_ own, [%$o]
+ mov rsi, rax
+ q_ rax, rbx, IID_IVisual
+ com rsi, IVisualCollection.remove, rax
+ sure
+ mov rax, rsi
+ leave_
+endproc
+; Child rdx of rcx comes to lie on top of all others.
+proc to_top
+ begin
+ mov rbx, rdx
+ call without
+ mov rsi, rax
+ q_ rax, rbx, IID_IVisual
+ com rsi, IVisualCollection.insert_at_top, rax
+ sure
+ leave_
+endproc
+; Child rdx of rcx comes to lie right above r8.
+proc to_above
+ begin
+ mov rbx, rdx
+ mov rdi, r8
+ call without
+ mov rsi, rax
+ q_ rdi, rdi, IID_IVisual
+ q_ rax, rbx, IID_IVisual
+ com rsi, IVisualCollection.insert_above, rax, rdi
+ sure
+ leave_
+endproc
+; Visual rcx grows around xmm1, xmm2.
+proc turn_about
+ local %$v, 16
+ begin
+ movss [%$v], xmm1
+ movss [%$v + 4], xmm2
+ mov dword [%$v + 8], 0
+ q_ rax, rcx, IID_IVisual
+ com rax, IVisual.set_center_point, &%$v
+ sure
+ leave_
+endproc
+; Like glass_move, but its middle is there at once: it hangs on the pointer.
+proc glass_carry
+ local %$round
+ begin
+ mov rbx, rcx
+ mov rsi, rdx
+ movss [%$round], xmm2
+ mf xmm3, [rdx + 8], mul, 0.5, add, [rdx]
+ comiss xmm3, [rbx + GLASS.values + ANIM.goal]
+ je .there
+ lw rdx, "px"
+ call_ go_to, [rbx + GLASS.props], _, &rbx + GLASS.values, 0
+.there:
+ movss xmm2, [%$round]
+ call_ glass_move, rbx, rsi, _, &sp_follow
+ leave_
+extern sp_follow
+endproc
 proc glass_move
  local %$t, 24
  begin

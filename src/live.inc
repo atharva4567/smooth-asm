@@ -43,6 +43,7 @@ T_THUMBS equ 10              ; the panel has come to rest
 T_COVER equ 14               ; hides the taskbar once more
 T_LOOK equ 12                ; is the bar in the way?
 T_THEME equ 13               ; Windows has changed its colours
+T_ROW equ 15                 ; dragged apps have come to rest
 T_SWITCH equ 11             ; Alt+Tab is still held
 
 ; page_ register, number: PAGE. Changes rax.
@@ -53,6 +54,6 @@ T_SWITCH equ 11             ; Alt+Tab is still held
  add %1, rax
 %endmacro
 %ifndef LIVE_OWN
-extern pages, glasses, k, sw, sh, mouse_x, mouse_y, hot_page, hot_spot, start_on, page_new, page_paint, in_pixels, clickable, hover, bar_lay, root, start_close, act, isle_show, cold
+extern pages, glasses, k, sw, sh, mouse_x, mouse_y, hot_page, hot_spot, start_on, page_new, page_paint, bar_root, pill_root, in_pixels, clickable, hover, bar_lay, root, start_close, act, isle_show, cold
 %endif
 %endif

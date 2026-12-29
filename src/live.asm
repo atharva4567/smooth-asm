@@ -20,12 +20,13 @@ extern menu_furnish, menu_on, menu_open, menu_close, menu_gone, menu_pick, tip_o
 extern modules_begin, modules_tick
 extern paint_trim, base_init, pool_mark, pool_drain, wsame, wlen, wcopy
 extern glass_init, attach, container, add_top, place_at, size_to, show, clip_edges, layer_new, layer_paint, fade_to, go_to
+extern glass_carry, to_top, to_above, row_begin, row_move, row_drop, row_end, row_n, row_held
 extern glass_new, glass_style, glass_move, glass_light, glass_shine
 extern island, island_height, bar_layout, island_x, island_w, start_size, start_draw, start_body, body_r, body_h, ring_r, caret, view
 extern sys_look, who, colours, arrange, click_task, to_front, open, find, apps_begin, icon_px, told, known_n, p_stroke, alpha
 
 section .bss
-global whole, stale, ring_w, laid, start_seen, screen, input_w, pages, glasses, k, sw, sh, mouse_x, mouse_y, hot_page, hot_spot, start_on, root, show_w
+global carrying, bar_root, pill_root, whole, stale, ring_w, laid, start_seen, screen, input_w, pages, glasses, k, sw, sh, mouse_x, mouse_y, hot_page, hot_spot, start_on, root, show_w
 alignb 16
 pages: resb PAGE_size * PAGES
 glasses: resb GLASS_size * GLASSES
@@ -64,6 +65,9 @@ down_page: resd 1
 down_spot: resd 1
 down_x: resd 1
 pressed: resd 1             ; the button is held on an island that has not been dragged yet
+down_app: resq 1            ; the app the button went down on (REC), or 0
+hold: resd 1                ; from the left edge of the held island to the pointer
+held_x: resd 1              ; where that edge is
 carrying: resd 1            ; the island that is being dragged, counted from 1
 glow_w: resd 1
 glow_h: resd 1
@@ -315,6 +319,13 @@ proc bar_lay
  mov dword [%$moved], 0
  movss xmm1, [sw]
  call bar_layout
+ mov eax, [carrying]
+ dec eax
+ js .all_at_home
+ lea rcx, [island_x]        ; the held one is where the pointer is
+ mov edx, [held_x]
+ mov [rcx + rax * 4], edx
+.all_at_home:
  xor esi, esi
 .next:
  page_ rdi, esi
@@ -345,6 +356,11 @@ proc bar_lay
  subss xmm1, xmm0
  mf xmm0, [sh], sub, 8.0, sub, [%$r + 12]
  minss xmm1, xmm0           ; a tall one grows upwards
+ lea eax, [rsi + 1]
+ cmp eax, [carrying]
+ jne .low
+ mfop xmm1, sub, 3.0
+.low:
  movss [%$r + 4], xmm1
  movups xmm0, [%$r]
  movups xmm1, [rdi + PAGE.r]
@@ -376,7 +392,14 @@ proc bar_lay
  imul ecx, esi, GLASS_size
  lea rax, [glasses]
  add rcx, rax
+ lea eax, [rsi + 1]
+ cmp eax, [carrying]
+ je .held
  call_ glass_move, _, &%$px
+ jmp .moved
+.held:
+ call_ glass_carry, _, &%$px
+.moved:
  mov ecx, esi
  call isle_look
 .there:
@@ -391,6 +414,8 @@ proc bar_lay
  mov dword [laid], 1
  cmp dword [%$moved], 0
  je .out
+ cmp dword [carrying], 0
+ jne .out                   ; the mouse is ours anyway
  call clickable
 .out:
  call hover
@@ -771,6 +796,16 @@ proc hover
  begin
  mov esi, -1                ; page
  mov edi, -1                ; spot
+ ; Whatever is being dragged keeps shining, and nothing else does.
+ mov eax, [carrying]
+ dec eax
+ cmovns esi, eax
+ jns .found
+ cmp dword [row_held], 0
+ je .not_held
+ mov esi, I_APPS
+ jmp .found
+.not_held:
  cmp dword [mouse_in], 0
  je .found
  ; A menu is alone: whatever is outside of it only closes it.
@@ -1362,6 +1397,8 @@ proc on_timer
  inv KillTimer, [input_w], rbx
  cmp ebx, T_THEME
  je .theme
+ cmp ebx, T_ROW
+ je .row
  cmp ebx, T_COVER
  je .cover
  cmp ebx, T_PANEL
@@ -1395,6 +1432,9 @@ proc on_timer
  jmp .out
 .look:
  call bar_look
+ jmp .out
+.row:
+ call row_end
  jmp .out
 .theme:
  call screen_again
@@ -1441,6 +1481,11 @@ proc on_timer
  call paint_trim
  jmp .out
 .windows:
+ cmp dword [row_n], 0
+ je .look_now
+ inv SetTimer, [input_w], T_WINDOWS, 150, 0   ; not while the buttons are on their way
+ jmp .out
+.look_now:
  mov dword [pending], 0
  call taskbar_cover          ; Explorer may have shown it again
  call look_full
@@ -1534,12 +1579,93 @@ endproc
 ; The dragged island stays where it is.
 proc carry_end
  begin
- mov dword [pressed], 0
- cmp dword [carrying], 0
- je .out
+ mov ebx, [carrying]
+ mov eax, ebx
+ or eax, [pressed]
+ or eax, [row_held]
+ jz .out
  mov dword [carrying], 0
+ mov dword [pressed], 0
+ cmp dword [sliding], 0
+ jne .drop                  ; that is for slide_end
  inv ReleaseCapture
+.drop:
+ call row_drop
+ dec ebx
+ js .out
  call bar_keep
+ call_ bar_lay, 0           ; it glides into its place
+ call clickable
+ cmp ebx, I_PILL
+ je .out
+ call_ to_above, [root], [pill_root], [bar_root]
+.out:
+ leave_
+endproc
+; The island on page ecx is taken, at xmm1 units.
+proc carry_begin
+ begin
+ mov ebx, ecx
+ page_ rsi, ebx
+ subss xmm1, [rsi + PAGE.r]
+ movss [hold], xmm1
+ mov eax, [rsi + PAGE.r]
+ mov [held_x], eax
+ lea eax, [rbx + 1]
+ mov [carrying], eax
+ cmp ebx, I_PILL
+ je .lay
+ ; Over the others, and over the pill
+ imul ecx, ebx, GLASS_size
+ lea rax, [glasses]
+ call_ to_top, [bar_root], [rax + rcx + GLASS.root]
+ call_ to_above, [root], [bar_root], [pill_root]
+.lay:
+ call_ bar_lay, 0
+ leave_
+endproc
+; The pointer has moved with an island.
+proc carry_move
+ local %$px, 16
+ begin
+ mov ebx, [carrying]
+ dec ebx
+ page_ rsi, ebx
+ mov edi, ISLANDS
+.again:
+ lea rax, [island_w]
+ mf xmm1, [sw], sub, 8.0, sub, [rax + rbx * 4]
+ mf xmm0, [mouse_x], sub, [hold]
+ minss xmm0, xmm1
+ mfop xmm0, max, 8.0
+ movss [held_x], xmm0
+ lea rax, [island_x]
+ movss [rax + rbx * 4], xmm0
+ ; A fast one passes several at once.
+ mov ecx, ebx
+ call bar_carry
+ test eax, eax
+ jz .stays
+ movss xmm1, [sw]
+ call bar_layout
+ dec edi
+ jnz .again
+.stays:
+ cmp edi, ISLANDS
+ je .only
+ call_ bar_lay, 0
+ jmp .out
+.only:
+ mov eax, [held_x]
+ mov [rsi + PAGE.r], eax
+ call_ in_pixels, &rsi + PAGE.r, &%$px
+ mf xmm2, [rsi + PAGE.r + 12], mul, 0.5, min, 24.0
+ mulss xmm2, [k]
+ imul ecx, ebx, GLASS_size
+ lea rax, [glasses]
+ add rcx, rax
+ call_ glass_carry, _, &%$px
+ call hover
 .out:
  leave_
 endproc
@@ -1651,10 +1777,12 @@ proc right
  leave_
 endproc
 
-; The pointer is at rcx, as Windows packs it.
+; The pointer is at rcx, as Windows packs it; bit 0 of edx: the button is down.
 proc pointer
  local %$t, 24
+ local %$from
  begin
+ mov r12d, edx
  movsx eax, cx
  cvtsi2ss xmm0, eax
  divss xmm0, [k]
@@ -1674,35 +1802,76 @@ proc pointer
  mov qword [%$t + 16], 0
  inv TrackMouseEvent, &%$t
 .hover:
+ test r12d, 1
+ jnz .down
+ ; Nobody has told us that it was let go.
+ call slide_end
+ call carry_end
+.down:
  cmp dword [sliding], 0
  je .look
  call slide_move
  jmp .out
 .look:
- cmp dword [carrying], 0
- jne .carry
+ mov eax, [carrying]
+ or eax, [row_held]
+ jnz .carry
  cmp dword [pressed], 0
  je .free
- mf xmm0, [mouse_x], sub, [down_x]
- mulss xmm0, xmm0
- mfop xmm0, sub, 64.0
- xorps xmm1, xmm1
- comiss xmm0, xmm1
+ ; Far enough, and it is no click any more. It starts from there, so that nothing jumps.
+ lf xmm2, 8.0
+ cmp qword [down_app], 0
+ je .far
+ lf xmm2, 5.0
+.far:
+ movss xmm1, [down_x]
+ movss xmm0, [mouse_x]
+ subss xmm0, xmm1
+ comiss xmm0, xmm2
+ ja .right
+ xorps xmm3, xmm3
+ subss xmm3, xmm2
+ movaps xmm2, xmm3
+ comiss xmm2, xmm0
  jbe .free
- mov eax, [down_page]
- inc eax
- mov [carrying], eax
+.right:
+ addss xmm1, xmm2
+ movss [%$from], xmm1
  mov dword [down_spot], -2
+ mov dword [pressed], 0
  call tip_off
- inv SetCapture, [input_w]
-.carry:
- mov ecx, [carrying]
- dec ecx
- movss xmm1, [mouse_x]
- call bar_carry
+ mov rcx, [down_app]
+ test rcx, rcx
+ jz .island
+ movss xmm1, [%$from]
+ subss xmm1, [PAGE_(I_APPS) + PAGE.r]
+ call row_begin
  test eax, eax
- jz .out
- call_ bar_lay, 0
+ jnz .carry
+ jmp .free                  ; it has been closed in the meantime
+.island:
+ mov ecx, [down_page]
+ movss xmm1, [%$from]
+ call carry_begin
+.carry:
+ ; Something has opened over it: the hand is empty.
+ mov rax, [panel_on]
+ test rax, rax
+ jnz .drop
+ mov eax, [start_on]
+ or eax, [menu_on]
+ jz .on
+.drop:
+ call carry_end
+ jmp .free
+.on:
+ cmp dword [carrying], 0
+ je .app
+ call carry_move
+ jmp .out
+.app:
+ call row_move
+ call hover
  jmp .out
 .free:
  mov dword [moving], 1
@@ -1758,7 +1927,7 @@ proc on_message
  inv DefWindowProcW, rbx, rsi, rdi, r12
  jmp .out
 .move:
- call_ pointer, r12
+ call_ pointer, r12, rdi
  jmp .done
 .news:
  mov ecx, edi
@@ -1802,6 +1971,8 @@ proc on_message
  call modules_end           ; after this the program is simply gone
  jmp .done
 .let_go:
+ cmp r12, [input_w]         ; from us to us
+ je .done
  call carry_end
  call slide_end
  jmp .done
@@ -1810,8 +1981,9 @@ proc on_message
  call hover
  jmp .done
 .down:
+ call carry_end              ; the end of the last one may have been missed
  ; A finger has not been anywhere before it touches.
- call_ pointer, r12
+ call_ pointer, r12, 1
  mov eax, [hot_page]
  mov [down_page], eax
  mov eax, [hot_spot]
@@ -1831,6 +2003,7 @@ proc on_message
  xor eax, eax
 .press:
  mov [pressed], eax
+ mov qword [down_app], 0
  cmp dword [menu_on], 0
  je .slide
  cmp dword [hot_page], P_MENU
@@ -1841,19 +2014,33 @@ proc on_message
 .slide:
  mov eax, [hot_spot]
  test eax, eax
- js .done
+ js .hold
  mov edx, [hot_page]
  page_ rcx, edx
  imul eax, [hot_spot], SPOT_size
  add rax, [rcx + PAGE.view + VIEW.items]
  test dword [rax + SPOT.act], A_SLIDE
- jz .done
+ jnz .slides
+ cmp dword [rax + SPOT.act], A_TASK
+ jne .hold
+ cmp dword [hot_page], I_APPS
+ jne .hold
+ mov rax, [rax + SPOT.data]
+ mov rax, [rax + TASK.rec]
+ mov [down_app], rax
+.hold:
+ ; From here on the mouse is ours, however fast it leaves the bar.
+ cmp dword [pressed], 0
+ je .done
+ inv SetCapture, [input_w]
+ jmp .done
+.slides:
  mov dword [down_spot], -2
  mov rcx, rax
  call slide_begin
  jmp .done
 .up:
- call_ pointer, r12
+ call_ pointer, r12, 1
  call carry_end
  cmp dword [sliding], 0
  je .click
@@ -1876,7 +2063,10 @@ proc on_message
  call_ act, _, [rax + SPOT.data]
  jmp .done
 .right:
- call_ pointer, r12
+ mov eax, [carrying]
+ or eax, [row_held]
+ jnz .done                  ; there is something in the hand
+ call_ pointer, r12, 1
  mov eax, [hot_page]
  mov [down_page], eax
  call right
@@ -1925,6 +2115,8 @@ proc on_message
  call on_timer
  jmp .done
 .apps:
+ call carry_end
+ call row_end
  mov dword [ready], 1
  mov dword [stale], 1
  mov dword [tasks_n], 0

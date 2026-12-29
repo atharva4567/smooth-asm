@@ -6,6 +6,7 @@
 %include "model.inc"
 %include "panel.inc"
 extern app_menu, s_sky, cfg_get, wsame, pill, pill_height, pill_act, isle_network, isle_ai, isle_github, isle_screentime, isle_wallpaper, panel_memory, panel_cpu, panel_disk, panel_network, panel_ai, panel_github, panel_screentime, panel_wallpaper, panel_weather, panel_quick, panel_home, panel_apps
+extern carrying
 extern p_icon, p_arc, p_chart, p_area, measure, ui_mark, ui_picture, ui_letter, spot, wint, wtwo, wcopy, wjoin, scratch, wanted, mix, alpha
 
 section .data
@@ -16,6 +17,8 @@ f_h: resd 1
 f_draws: resd 1
 global bar_apps, island_x, island_w, island_on, bar_order, bar_n, grown, grown_w, grown_x
 bar_apps: resd 1            ; how many app buttons fit
+global apps_x
+apps_x: resd 1              ; where the first of them is on the island
 bar_n: resd 1               ; islands in `bar_order`
 bar_order: resd ISLANDS     ; from the left; what is not in it is switched off
 island_on: resd ISLANDS     ; 1 for those there is room for
@@ -522,6 +525,8 @@ __?SECT?__
  middle f_r, 26.0, 26.0, f_r
  call_ ui_mark, &f_r
 .mark:
+ mov eax, [f_x]
+ mov [apps_x], eax
  xor esi, esi
 .app:
  cmp esi, [tasks_n]
@@ -567,8 +572,6 @@ proc slot_spot
 endproc
 ; The button of task rcx at f_r
 proc task
- local %$r, 16
- local %$d, 16
  begin
  mov rbx, rcx
  mov rsi, [rbx + TASK.rec]
@@ -578,6 +581,20 @@ proc task
  last_ alt, A_MENU
  lea rcx, [app_menu]
  last_ altdata, rcx
+ cmp dword [row_n], 0
+ jne .out                   ; they are on their own, see drag.asm
+ call_ island_draw_task, rbx
+.out:
+ leave_
+extern row_n
+endproc
+; What is seen of TASK rcx, at f_r
+proc island_draw_task
+ local %$r, 16
+ local %$d, 16
+ begin
+ mov rbx, rcx
+ mov rsi, [rbx + TASK.rec]
  middle f_r, 26.0, 26.0, %$r
  mf [%$r + 4], [%$r + 4], sub, 1.0
  call_ ui_picture, rsi, &%$r
@@ -721,9 +738,15 @@ proc must
  leave_
 endproc
 
-; Island ecx is held at xmm1: when that is past the middle of a neighbour they change places → eax: 1 when they did.
+; Island ecx is held where `island_x` says. When its edge is past the middle of a neighbour, they change places → eax: 1
+; when they did. The neighbour then goes further away by all of the held one, so that it does not come back at once.
 proc bar_carry
  begin
+ lea rax, [island_x]
+ movss xmm1, [rax + rcx * 4]
+ movaps xmm2, xmm1
+ lea rax, [island_w]
+ addss xmm2, [rax + rcx * 4]
  lea rsi, [bar_order]
  xor ebx, ebx
 .find:
@@ -755,7 +778,7 @@ proc bar_carry
  cmp dword [rdi + rax * 4], 0
  je .further
  call .middle
- comiss xmm1, xmm0
+ comiss xmm2, xmm0
  jbe .no
 .swap:
  mov eax, [rsi + rdx * 4]
@@ -801,7 +824,16 @@ proc bar_keep
  jmp .next
 .set:
  lw rcx, "bar.order"
+ call cfg_get
+ test rax, rax
+ jz .new
+ call_ wsame, rax, rdi
+ test eax, eax
+ jnz .out                   ; as it was
+.new:
+ lw rcx, "bar.order"
  call_ cfg_set, _, rdi
+.out:
  leave_
 endproc
 
@@ -899,6 +931,10 @@ proc bar_layout
  je .near
  cmp ebx, I_APPS
  je .near
+ mov eax, [carrying]
+ dec eax
+ cmp ebx, eax
+ je .near                   ; not while it is held
  mov eax, esi
  sub eax, [%$mid]
  mov ecx, eax
